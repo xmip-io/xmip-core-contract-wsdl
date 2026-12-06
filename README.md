@@ -1,22 +1,20 @@
 # xmip-core-contract-wsdl
 
-WSDL content contract: a sound service description always, 1.1 or 2.0, every reference landing; defining a bound service and port when a Location names one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
+WSDL (Web Services Description Language) content contract: a sound service description always, 1.1 or 2.0, every reference landing; defining a bound service and port when a Location names one. A technology of [xmip-core-contract](https://github.com/xmip-io/xmip-core-contract).
+
+A sound description is well-formed XML (Extensible Markup Language) whose
+root is WSDL 1.1's `definitions` or WSDL 2.0's `description`, in which a
+binding lands on the port type or interface it names, a port or endpoint on
+its binding, and an operation on its messages. Bound to `OrderService`,
+every description defines that service, and `OrderService/OrdersPort` that
+port or endpoint of it. A description's `types` are not held to the XML
+Schema yet.
 
 ## The declaration
 
-What a Location naming this contract is configured with is two `const`s in
-its `declaration` module, `src/declaration.rs`, beside the code, which its
-`ContractFactory` reads (ADR-0064, amendment 2026-11-26):
-`declaration::SETTINGS`, `reference`, the service a description must define,
-and `NAME`, `wsdl`, the name a Validate step's `format` names it by. Built
-with its `declaration` feature alone (`--no-default-features --features
-declaration`), the crate is those and nothing more: its code and every crate
-the code is built on are behind the default feature. So the library the
-surfaces load can carry it without the code, for the language server and the
-desktop to suggest and check a Location's contract settings though no node
-in their process loaded the technology, once the gathering crate of open
-problem 48 links it. `test/Declaration.Test.ps1` in the estate holds that
-the declaration builds nothing the contract capability does not.
+`src/declaration.rs`: `SETTINGS`, `reference`, the service a description
+must define, and `NAME`, `wsdl`, the word a Validate step's `format` names
+it by ([Adding a contract](../doc/adding-a-contract.md#the-declaration)).
 
 ## Verification
 

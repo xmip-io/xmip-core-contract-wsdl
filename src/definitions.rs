@@ -202,7 +202,7 @@ fn local(qualified: &str) -> &str {
 pub(crate) mod tests {
     use super::*;
 
-    pub const ORDERS_11: &str = r#"<?xml version="1.0"?>
+    pub(crate) const ORDERS_11: &str = r#"<?xml version="1.0"?>
 <definitions name="Orders" targetNamespace="urn:orders" xmlns:tns="urn:orders"
     xmlns="http://schemas.xmlsoap.org/wsdl/"
     xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/">
@@ -224,7 +224,7 @@ pub(crate) mod tests {
   </service>
 </definitions>"#;
 
-    pub const ORDERS_20: &str = r#"<description xmlns="http://www.w3.org/ns/wsdl"
+    pub(crate) const ORDERS_20: &str = r#"<description xmlns="http://www.w3.org/ns/wsdl"
     targetNamespace="urn:orders" xmlns:tns="urn:orders">
   <interface name="Orders"><operation name="place"/></interface>
   <binding name="OrdersHttp" interface="tns:Orders" type="http://www.w3.org/ns/wsdl/http"/>
@@ -251,13 +251,15 @@ pub(crate) mod tests {
         assert_eq!(v11.services, ["OrderService"]);
         assert_eq!(v11.ports, [("OrderService", "OrdersPort")]);
         assert_eq!(v11.references.len(), 4);
-        assert!(v11.dangling().is_empty());
+        let dangling = v11.dangling();
+        assert!(dangling.is_empty(), "{dangling:?}");
         let tree = document(ORDERS_20).expect("WSDL 2.0 should be XML");
         let v20 = Definitions::parse(&tree).expect("WSDL 2.0 should be a description");
         assert_eq!(v20.version, Some(Version::V20));
         assert_eq!(v20.port_types, ["Orders"]);
         assert_eq!(v20.ports, [("OrderService", "Main")]);
-        assert!(v20.dangling().is_empty());
+        let dangling = v20.dangling();
+        assert!(dangling.is_empty(), "{dangling:?}");
     }
 
     #[test]

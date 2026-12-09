@@ -28,6 +28,9 @@ pub mod declaration;
 pub mod definitions;
 
 #[cfg(feature = "default")]
+use std::fmt;
+
+#[cfg(feature = "default")]
 use contract::{
     Contract, ContractDescriptor, ContractError, ContractFactory, ContractId, ValidationIssue,
     ValidationResult,
@@ -54,32 +57,38 @@ impl Service {
     /// # Errors
     /// An empty name, or more than one slash.
     pub fn parse(reference: &str) -> Result<Self, ContractError> {
-        let parts: Vec<&str> = reference.split('/').map(str::trim).collect();
-        match parts.as_slice() {
-            [name] if !name.is_empty() => Ok(Self {
-                name: (*name).to_string(),
-                port: None,
-            }),
-            [name, port] if !name.is_empty() && !port.is_empty() => Ok(Self {
-                name: (*name).to_string(),
-                port: Some((*port).to_string()),
-            }),
-            _ => Err(ContractError {
-                message: format!("{reference:?} is not SERVICE or SERVICE/PORT"),
-            }),
-        }
+        let (name, port) = reference
+            .split_once('/')
+            .map_or((reference, None), |(name, port)| (name, Some(port.trim())));
+        let name = name.trim();
+        let sound =
+            !name.is_empty() && port.is_none_or(|port| !port.is_empty() && !port.contains('/'));
+        sound.ok_or_else(|| {
+            ContractError::new(format!("{reference:?} is not SERVICE or SERVICE/PORT"))
+        })?;
+        Ok(Self {
+            name: name.to_string(),
+            port: port.map(str::to_string),
+        })
     }
+}
 
-    fn reference(&self) -> String {
-        match &self.port {
-            Some(port) => format!("{}/{port}", self.name),
-            None => self.name.clone(),
+/// The reference a Location gives: `OrderService` or
+/// `OrderService/OrdersPort`.
+#[cfg(feature = "default")]
+impl fmt::Display for Service {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)?;
+        if let Some(port) = &self.port {
+            write!(f, "/{port}")?;
         }
+        Ok(())
     }
 }
 
 /// The WSDL contract, bare or bound to a service.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct Wsdl {
     descriptor: ContractDescriptor,
     service: Option<Service>,
@@ -91,7 +100,7 @@ impl Wsdl {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            descriptor: descriptor("wsdl"),
+            descriptor: descriptor("wsdl".to_string()),
             service: None,
         }
     }
@@ -100,7 +109,7 @@ impl Wsdl {
     #[must_use]
     pub fn of(service: Service) -> Self {
         Self {
-            descriptor: descriptor(&format!("wsdl:{}", service.reference())),
+            descriptor: descriptor(format!("wsdl:{service}")),
             service: Some(service),
         }
     }
@@ -120,9 +129,9 @@ impl Default for Wsdl {
 }
 
 #[cfg(feature = "default")]
-fn descriptor(id: &str) -> ContractDescriptor {
+fn descriptor(id: String) -> ContractDescriptor {
     ContractDescriptor {
-        id: ContractId(id.to_string()),
+        id: ContractId(id),
         version: "1".to_string(),
         representation: "application/wsdl+xml".to_string(),
     }
@@ -135,13 +144,11 @@ impl Contract for Wsdl {
     }
 
     fn identify(&self, stream: &Stream) -> Result<bool, ContractError> {
-        if stream.media_type().is_some_and(|m| {
-            m.split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .eq_ignore_ascii_case("application/wsdl+xml")
-        }) {
+        if stream
+            .media_type()
+            .map(contract::media::essence)
+            .is_some_and(|essence| essence.eq_ignore_ascii_case("application/wsdl+xml"))
+        {
             return Ok(true);
         }
         let Ok(text) = contract::text(stream)? else {
@@ -151,21 +158,19 @@ impl Contract for Wsdl {
     }
 
     fn validate(&self, stream: &Stream) -> Result<ValidationResult, ContractError> {
+        let malformed =
+            |message: String| ValidationResult::of(vec![ValidationIssue::malformed(message)]);
         let text = match contract::text(stream)? {
             Ok(text) => text,
-            Err(error) => {
-                return Ok(ValidationResult::of(vec![ValidationIssue::malformed(
-                    format!("not text: {error}"),
-                )]));
-            }
+            Err(error) => return Ok(malformed(format!("not text: {error}"))),
         };
-        let definitions = match Definitions::parse(text) {
+        let tree = match definitions::document(text) {
+            Ok(tree) => tree,
+            Err(error) => return Ok(malformed(error.message)),
+        };
+        let definitions = match Definitions::parse(&tree) {
             Ok(definitions) => definitions,
-            Err(message) => {
-                return Ok(ValidationResult::of(vec![ValidationIssue::malformed(
-                    &message,
-                )]));
-            }
+            Err(error) => return Ok(malformed(error.message)),
         };
         let mut issues: Vec<ValidationIssue> = definitions
             .dangling()
@@ -177,12 +182,12 @@ impl Contract for Wsdl {
                         "refers to {} {}, which is not defined",
                         reference.to_kind, reference.to
                     ),
-                    Some(reference.from.clone()),
+                    Some(reference.from.to_string()),
                 )
             })
             .collect();
         if let Some(service) = &self.service {
-            if !definitions.services.contains(&service.name) {
+            if !definitions.services.contains(&service.name.as_str()) {
                 issues.push(ValidationIssue::new(
                     "service",
                     format!("does not define service {}", service.name),
@@ -192,7 +197,7 @@ impl Contract for Wsdl {
                 && !definitions
                     .ports
                     .iter()
-                    .any(|(s, p)| s == &service.name && p == port)
+                    .any(|&(name, defined)| name == service.name && defined == port)
             {
                 issues.push(ValidationIssue::new(
                     "service",
@@ -209,6 +214,7 @@ impl Contract for Wsdl {
 /// contract, anything else a service, `OrderService` or
 /// `OrderService/OrdersPort`.
 #[cfg(feature = "default")]
+#[derive(Debug)]
 pub struct WsdlFactory;
 
 #[cfg(feature = "default")]
@@ -236,39 +242,37 @@ mod tests {
     use contract::fixture::stream_as as stream;
     use xcore::StreamId;
 
+    const LOOKED: &str = "text should be looked at";
+    const JUDGED: &str = "text should be judged";
+    const SERVICE: &str = "a service reference should parse";
+
     #[test]
     fn a_sound_description_holds_bare_and_bound() {
         let bare = Wsdl::new();
-        assert!(bare.identify(&stream(ORDERS_11, None)).expect("identify"));
-        assert!(bare.identify(&stream(ORDERS_20, None)).expect("identify"));
+        assert!(bare.identify(&stream(ORDERS_11, None)).expect(LOOKED));
+        assert!(bare.identify(&stream(ORDERS_20, None)).expect(LOOKED));
         assert!(
             bare.identify(&stream("x", Some("application/wsdl+xml; charset=utf-8")))
-                .expect("identify")
+                .expect(LOOKED)
         );
-        assert!(!bare.identify(&stream("<order/>", None)).expect("identify"));
-        assert!(
-            bare.validate(&stream(ORDERS_11, None))
-                .expect("validate")
-                .valid
-        );
-        assert!(
-            bare.validate(&stream(ORDERS_20, None))
-                .expect("validate")
-                .valid
-        );
-        let bound = WsdlFactory.load("OrderService/OrdersPort").expect("load");
+        assert!(!bare.identify(&stream("<order/>", None)).expect(LOOKED));
+        assert!(bare.validate(&stream(ORDERS_11, None)).expect(JUDGED).valid);
+        assert!(bare.validate(&stream(ORDERS_20, None)).expect(JUDGED).valid);
+        let bound = WsdlFactory
+            .load("OrderService/OrdersPort")
+            .expect("a service and port should load");
         assert_eq!(bound.descriptor().id.0, "wsdl:OrderService/OrdersPort");
         assert!(
             bound
                 .validate(&stream(ORDERS_11, None))
-                .expect("validate")
+                .expect(JUDGED)
                 .valid
         );
-        assert!(Wsdl::of(Service::parse("OrderService").expect("parse")).is_bound());
+        assert!(Wsdl::of(Service::parse("OrderService").expect(SERVICE)).is_bound());
         assert!(
             !WsdlFactory
                 .load(" ")
-                .expect("bare")
+                .expect("a blank reference should load the bare contract")
                 .descriptor()
                 .id
                 .0
@@ -278,13 +282,13 @@ mod tests {
 
     #[test]
     fn a_missing_service_port_or_reference_is_named() {
-        let bound = Wsdl::of(Service::parse("Billing").expect("parse"));
-        let result = bound.validate(&stream(ORDERS_11, None)).expect("validate");
+        let bound = Wsdl::of(Service::parse("Billing").expect(SERVICE));
+        let result = bound.validate(&stream(ORDERS_11, None)).expect(JUDGED);
         assert!(!result.valid);
         assert_eq!(result.issues[0].code, "service");
         assert_eq!(result.issues[0].message, "does not define service Billing");
-        let bound = Wsdl::of(Service::parse("OrderService/Other").expect("parse"));
-        let result = bound.validate(&stream(ORDERS_20, None)).expect("validate");
+        let bound = Wsdl::of(Service::parse("OrderService/Other").expect(SERVICE));
+        let result = bound.validate(&stream(ORDERS_20, None)).expect(JUDGED);
         assert_eq!(
             result.issues[0].message,
             "service OrderService has no port Other"
@@ -292,7 +296,7 @@ mod tests {
         let dangling = ORDERS_11.replace("binding=\"tns:OrdersSoap\"", "binding=\"tns:Nope\"");
         let result = Wsdl::new()
             .validate(&stream(&dangling, None))
-            .expect("validate");
+            .expect(JUDGED);
         assert_eq!(result.issues[0].code, "reference");
         assert_eq!(
             result.issues[0].path.as_deref(),
@@ -305,13 +309,20 @@ mod tests {
     fn what_is_not_wsdl_does_not_hold() {
         let result = Wsdl::new()
             .validate(&stream("<definitions", None))
-            .expect("validate");
+            .expect(JUDGED);
         assert_eq!(result.issues[0].code, "malformed");
         let binary = Stream::new(StreamId::new(1), vec![0xff], None);
-        assert!(!Wsdl::new().validate(&binary).expect("validate").valid);
+        assert!(
+            !Wsdl::new()
+                .validate(&binary)
+                .expect("bytes that are not text should be judged")
+                .valid
+        );
         assert!(Service::parse("").is_err());
         assert!(Service::parse("a/b/c").is_err());
         assert!(Service::parse("a/").is_err());
+        let spaced = Service::parse(" OrderService / OrdersPort ").expect(SERVICE);
+        assert_eq!(spaced.to_string(), "OrderService/OrdersPort");
     }
 
     #[test]
@@ -325,12 +336,12 @@ mod tests {
                 Applies::Receive,
                 &[given("reference", "OrderService/OrdersPort")],
             )
-            .expect("bound");
+            .expect("a reference should open the bound contract");
         assert!(bound.descriptor().id.0.contains("wsdl:OrderService"));
         let refused = WsdlFactory
             .open(Applies::Send, &[given("unheard_of", "x")])
             .err()
-            .expect("an unknown setting is refused");
+            .expect("an unknown setting should be refused");
         assert!(
             refused.message.contains("unheard_of"),
             "{}",
